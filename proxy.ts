@@ -1,13 +1,10 @@
 import { type NextRequest, NextResponse } from 'next/server'
-import { createServerClient, type CookieOptions } from '@supabase/ssr'
+import { createServerClient } from '@supabase/ssr'
 
 async function updateSession(request: NextRequest) {
-  // 1. Environment Variable Check
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    console.error('Missing Supabase Environment Variables')
-    // Return a generic error response or redirect to a maintenance page if needed
-    // For now, redirect to login to avoid 500 crash
-    return NextResponse.redirect(new URL('/login', request.url))
+    if (request.nextUrl.pathname === '/auth/config-error') return NextResponse.next()
+    return NextResponse.redirect(new URL('/auth/config-error', request.url))
   }
 
   try {
@@ -41,51 +38,22 @@ async function updateSession(request: NextRequest) {
     )
 
     // 2. Auth User Check
-    const { error } = await supabase.auth.getUser()
-
-    if (error) {
-      // If auth fails (e.g. invalid token), we might want to clear invalid cookies
-      // But often, just continuing is fine as the app will redirect to login on protected pages.
-      // However, if the error is "Base64" or severe, manual cleanup helps.
-      // Here we rely on supabase.auth.getUser() to handle standard token issues.
-      if (error.message.includes('base64') || error.message.includes('malformed')) {
-        console.warn('Malformed cookie detected, clearing sessions.')
-        const allCookies = request.cookies.getAll()
-        allCookies.forEach((cookie) => {
-          if (cookie.name.startsWith('sb-')) {
-            response.cookies.delete(cookie.name)
-          }
-        })
-      }
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    if (request.nextUrl.pathname.startsWith('/dashboard') && !user) {
+      const login = NextResponse.redirect(new URL('/', request.url))
+      response.cookies.getAll().forEach((cookie) => login.cookies.set(cookie))
+      return login
     }
 
     return response
   } catch (e) {
-    // 3. Global Error Handler
-    // If ANYTHING crashes (cookie parsing, excessive recursion, etc), catch it here.
-    console.error('Critical Error in proxy.ts:', e)
-
-    // Safely redirect to login instead of 500 page
-    // Ensure we don't create an infinite redirect loop if we are already on /login
-    if (request.nextUrl.pathname.startsWith('/login')) {
-      return NextResponse.next()
+    console.error('Supabase session refresh failed:', e)
+    if (request.nextUrl.pathname.startsWith('/dashboard')) {
+      return NextResponse.redirect(new URL('/', request.url))
     }
-
-    const response = NextResponse.redirect(new URL('/login', request.url))
-
-    // Attempt to clear potential bad cookies causing the crash
-    try {
-      const allCookies = request.cookies.getAll()
-      allCookies.forEach((cookie) => {
-        if (cookie.name.startsWith('sb-')) {
-          response.cookies.delete(cookie.name)
-        }
-      })
-    } catch (cookieError) {
-      console.error('Failed to clear cookies in error handler:', cookieError)
-    }
-
-    return response
+    return NextResponse.next()
   }
 }
 
