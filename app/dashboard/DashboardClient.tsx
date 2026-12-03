@@ -269,10 +269,37 @@ function DashboardContent() {
         }
       }
 
+      // Helper: Specific logic for cookie hydration
+      const tryCookieAuth = async () => {
+        try {
+          const authCookie = document.cookie
+            .split(';')
+            .find((c) => c.trim().includes('-auth-token='))
+          if (!authCookie) return null
+
+          const cookieValue = authCookie.split('=').slice(1).join('=')
+          const sessionData = JSON.parse(decodeURIComponent(cookieValue))
+
+          if (sessionData?.access_token && sessionData?.refresh_token) {
+            return await safeAuth(
+              supabase.auth.setSession({
+                access_token: sessionData.access_token,
+                refresh_token: sessionData.refresh_token,
+              }),
+              (data) => data.data.session?.user,
+            )
+          }
+        } catch {}
+        return null
+      }
+
       try {
+        // Try all methods in order until one returns a user
         const currentUser =
           (await safeAuth(supabase.auth.getSession(), (data) => data.data.session?.user)) ||
-          (await safeAuth(supabase.auth.getUser(), (data) => data.data.user))
+          (await tryCookieAuth()) ||
+          (await safeAuth(supabase.auth.getUser(), (data) => data.data.user)) ||
+          (await safeAuth(supabase.auth.refreshSession(), (data) => data.data.session?.user))
 
         await finalizeLoad(
           currentUser ? { id: currentUser.id, email: currentUser.email } : null,
