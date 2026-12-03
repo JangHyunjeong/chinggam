@@ -6,26 +6,8 @@ export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
   const requestedNext = searchParams.get('next') ?? '/dashboard'
-  let next = '/dashboard'
-  if (
-    requestedNext.startsWith('/') &&
-    !requestedNext.startsWith('//') &&
-    !requestedNext.includes('\\') &&
-    !/[\u0000-\u001F\u007F]/.test(requestedNext)
-  ) {
-    try {
-      const destination = new URL(requestedNext, origin)
-      if (
-        destination.origin === origin &&
-        destination.pathname.startsWith('/') &&
-        !destination.pathname.startsWith('//')
-      ) {
-        next = requestedNext
-      }
-    } catch {
-      // Invalid destinations use the dashboard fallback.
-    }
-  }
+  const next =
+    requestedNext.startsWith('/') && !requestedNext.startsWith('//') ? requestedNext : '/dashboard'
 
   if (!code) return NextResponse.redirect(new URL('/auth/auth-code-error', origin))
 
