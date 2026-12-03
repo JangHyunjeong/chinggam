@@ -1,7 +1,6 @@
 import { Metadata } from 'next'
 import { createClient } from '@/lib/supabase/server'
 import DashboardClient from './DashboardClient'
-import { redirect } from 'next/navigation'
 
 type Props = {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>
@@ -48,12 +47,6 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
     },
   }
 }
-export default async function DashboardPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser()
-  if (error || !user) redirect('/')
+export default function DashboardPage() {
   return <DashboardClient />
 }
