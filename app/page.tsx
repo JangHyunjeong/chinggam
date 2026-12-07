@@ -2,42 +2,47 @@
 
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 export default function Home() {
   const router = useRouter()
-  const supabase = createClient()
+  const [supabase] = useState(() => createClient())
+  const [isLoggingIn, setIsLoggingIn] = useState(false)
 
   useEffect(() => {
+    let active = true
+
     const checkSession = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession()
-      if (session) {
-        router.replace('/dashboard')
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser()
+        if (active && user) {
+          router.replace('/dashboard')
+        }
+      } catch {
+        // Ignore session check errors on public landing page
       }
     }
+
     checkSession()
-  }, [router])
+
+    return () => {
+      active = false
+    }
+  }, [router, supabase])
 
   const handleLogin = async () => {
+    if (isLoggingIn) return
+
     if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
       alert('Supabase 환경 변수가 설정되지 않았습니다. (.env.local 확인)')
-
       return
     }
+
+    setIsLoggingIn(true)
     try {
-      localStorage.removeItem('sb-auth-token')
-
-      document.cookie.split(';').forEach((c) => {
-        const name = c.trim().split('=')[0]
-        if (name.startsWith('sb-')) {
-          document.cookie = `${name}=; path=/; expires=Thu, 01 Jan 1970 00:00:01 GMT;`
-          document.cookie = `${name}=; path=/; domain=${location.hostname}; expires=Thu, 01 Jan 1970 00:00:01 GMT;`
-        }
-      })
-
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'kakao',
         options: {
@@ -45,9 +50,16 @@ export default function Home() {
         },
       })
 
-      if (error) alert('Login Error: ' + error.message)
+      if (error) {
+        alert('Login Error: ' + error.message)
+        setIsLoggingIn(false)
+      } else if (!data?.url) {
+        setIsLoggingIn(false)
+      }
     } catch (error) {
+      // eslint-disable-next-line no-console
       console.error('Login unexpected error:', error)
+      setIsLoggingIn(false)
     }
   }
 
@@ -64,8 +76,9 @@ export default function Home() {
           <Button
             className="h-14 w-full border-black bg-[#FEE500] text-lg text-black hover:bg-[#FDD835]"
             onClick={handleLogin}
+            disabled={isLoggingIn}
           >
-            카카오로 3초 만에 로그인
+            {isLoggingIn ? '카카오 로그인 이동 중...' : '카카오로 3초 만에 로그인'}
           </Button>
         </div>
       </div>

@@ -20,34 +20,49 @@ interface Praise {
   }
 }
 
-export default function DashboardClient() {
+export interface DashboardUser {
+  id: string
+  nickname: string
+  email?: string
+  isOwner?: boolean
+  is_public?: boolean
+}
+
+interface DashboardClientProps {
+  initialUser: DashboardUser | null
+  initialError: string | null
+  initialTargetId: string | null
+  needsProfileSync?: boolean
+}
+
+export default function DashboardClient(props: DashboardClientProps) {
   return (
     <Suspense
       fallback={
         <div className="flex min-h-screen items-center justify-center font-mono">로딩 중...</div>
       }
     >
-      <DashboardContent />
+      <DashboardContent {...props} />
     </Suspense>
   )
 }
 
-function DashboardContent() {
+function DashboardContent({
+  initialUser,
+  initialError,
+  initialTargetId,
+  needsProfileSync = false,
+}: DashboardClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const targetUserId = searchParams.get('id')
+  const [supabase] = useState(() => createClient())
 
   const [copyPraiseSuccess, setCopyPraiseSuccess] = useState(false)
   const [copyDashboardSuccess, setCopyDashboardSuccess] = useState(false)
-  const [user, setUser] = useState<{
-    id: string
-    nickname: string
-    email?: string
-    isOwner?: boolean
-    is_public?: boolean
-  } | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [user, setUser] = useState<DashboardUser | null>(initialUser)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(initialError)
 
   const [praises, setPraises] = useState<Praise[]>([])
   const [sentPraises, setSentPraises] = useState<Praise[]>([])
@@ -58,7 +73,6 @@ function DashboardContent() {
   const [selectedPraise, setSelectedPraise] = useState<Praise | null>(null)
   const [visibleCount, setVisibleCount] = useState(5)
 
-  const timerRef = useRef<NodeJS.Timeout | null>(null)
   const observerRef = useRef<IntersectionObserver | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
 
@@ -93,8 +107,6 @@ function DashboardContent() {
     const isOwner = user.isOwner ?? false
 
     const fetchPraises = async () => {
-      const supabase = createClient()
-
       // 1. 받은 칭찬 가져오기 (타인이거나 본인이거나 동일)
       const { data: receivedData } = await supabase
         .from('praises')
@@ -140,192 +152,154 @@ function DashboardContent() {
     }
 
     fetchPraises()
-  }, [user?.id, user?.isOwner])
+  }, [user?.id, user?.isOwner, supabase])
 
   useEffect(() => {
-    if (!loading && !user && !error) {
-      router.push('/')
+    if (!loading && !user && !error && !targetUserId) {
+      router.replace('/')
     }
-  }, [loading, user, error, router])
+  }, [loading, user, error, targetUserId, router])
 
   useEffect(() => {
     let active = true
-    const supabase = createClient()
-
-    timerRef.current = setTimeout(() => {
-      if (!active) return
-      setLoading((prev) => {
-        if (prev) {
-          setError('로그인 정보를 불러올 수 없습니다. 다시 로그인해주세요.')
-          return false
-        }
-        return prev
-      })
-    }, 5000)
-
-    const clearLoadingTimer = () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
 
     const fetchProfile = async (userId: string) => {
-      try {
-        let retries = 3
-        while (retries > 0) {
-          const dbPromise = supabase
+      let retries = 3
+      while (retries > 0 && active) {
+        try {
+          const { data: profile, error: profileError } = await supabase
             .from('users')
             .select('nickname, is_public')
             .eq('id', userId)
             .single()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('DB Timeout')), 1500),
-          )
 
-          try {
-            const { data: profile, error } = await Promise.race([dbPromise, timeoutPromise])
-
-            if (profile) return profile
-            if (error && error.code !== 'PGRST116' && error.message !== 'DB Timeout') {
-              // eslint-disable-next-line no-console
-              console.error('Profile fetch failed:', error.message)
-              break
-            }
-          } catch {}
-          await new Promise((r) => setTimeout(r, 500))
-          retries--
+          if (profile) return profile
+          if (profileError && profileError.code !== 'PGRST116') {
+            // eslint-disable-next-line no-console
+            console.error('Profile fetch failed:', profileError.message)
+            break
+          }
+        } catch (err) {
+          // eslint-disable-next-line no-console
+          console.error('Profile fetch exception:', err)
+          break
         }
-      } catch {}
+        retries--
+        if (retries > 0) {
+          await new Promise((r) => setTimeout(r, 500))
+        }
+      }
       return null
     }
 
-    const finalizeLoad = async (
-      currentUser: { id: string; email?: string } | null,
-      targetId: string | null,
-    ) => {
+    const loadDashboardUser = async (targetId: string | null) => {
       if (!active) return
-      clearLoadingTimer()
+      setLoading(true)
       setError(null)
 
-      if (targetId) {
-        // [Public View] 특정 유저의 대시보드를 보는 경우
-        const profile = await fetchProfile(targetId)
+      try {
+        const {
+          data: { user: authUser },
+        } = await supabase.auth.getUser()
+
         if (!active) return
-        if (profile) {
+
+        if (targetId) {
+          const profile = await fetchProfile(targetId)
+          if (!active) return
+
+          if (profile) {
+            setUser({
+              id: targetId,
+              nickname: profile.nickname,
+              is_public: profile.is_public,
+              isOwner: authUser?.id === targetId,
+            })
+          } else {
+            setUser(null)
+            setError('존재하지 않는 사용자거나 주소가 잘못되었습니다.')
+          }
+        } else if (authUser) {
+          const profile = await fetchProfile(authUser.id)
+          if (!active) return
+
           setUser({
-            id: targetId,
-            nickname: profile.nickname,
-            is_public: profile.is_public,
-            isOwner: currentUser?.id === targetId,
+            id: authUser.id,
+            email: authUser.email,
+            nickname: profile?.nickname || '신입 수감자',
+            isOwner: true,
+            is_public: profile?.is_public ?? false,
           })
         } else {
-          setError('존재하지 않는 사용자거나 주소가 잘못되었습니다.')
+          setUser(null)
         }
-      } else if (currentUser) {
-        // [Private View] 내 대시보드
-        setUser({
-          id: currentUser.id,
-          email: currentUser.email,
-          nickname: '프로필 로딩 중...',
-          isOwner: true,
-          is_public: false, // Default to false until fetched
-        })
+      } catch (err) {
+        if (!active) return
+        // eslint-disable-next-line no-console
+        console.error('Failed to load dashboard user:', err)
+        setError('로그인 정보를 불러올 수 없습니다. 다시 로그인해주세요.')
+      } finally {
+        if (active) {
+          setLoading(false)
+        }
+      }
+    }
 
-        fetchProfile(currentUser.id).then((profile) => {
-          if (!active) return
+    if (targetUserId !== initialTargetId) {
+      loadDashboardUser(targetUserId)
+    } else if (needsProfileSync && initialUser && !targetUserId) {
+      fetchProfile(initialUser.id).then((profile) => {
+        if (!active || !profile) return
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                nickname: profile.nickname,
+                is_public: profile.is_public ?? false,
+              }
+            : null,
+        )
+      })
+    }
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active || event === 'INITIAL_SESSION') return
+
+      if (event === 'SIGNED_OUT') {
+        if (targetUserId) {
+          setUser((prev) => (prev ? { ...prev, isOwner: false } : null))
+        } else {
+          setUser(null)
+          router.replace('/')
+        }
+        return
+      }
+
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        if (!session?.user) return
+
+        if (targetUserId) {
           setUser((prev) =>
             prev
               ? {
                   ...prev,
-                  nickname: profile?.nickname || '신입 수감자',
-                  is_public: profile?.is_public ?? false,
+                  isOwner: prev.id === session.user.id,
                 }
               : null,
           )
-        })
-      } else {
-        // 로그인 안되어있고 targetId도 없음 -> 로그인 필요
-        setUser(null)
-      }
-      setLoading(false)
-    }
-
-    const initUser = async () => {
-      // Helper: Run an auth promise with 2s timeout and safe error handling
-      const safeAuth = async <T,>(
-        promise: Promise<T>,
-        selector: (data: T) => { id: string; email?: string } | null | undefined,
-      ) => {
-        try {
-          const result = await Promise.race([
-            promise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
-          ])
-          if (!result) return null
-          return selector(result) ?? null
-        } catch {
-          return null
+        } else {
+          loadDashboardUser(null)
         }
       }
-
-      // Helper: Specific logic for cookie hydration
-      const tryCookieAuth = async () => {
-        try {
-          const authCookie = document.cookie
-            .split(';')
-            .find((c) => c.trim().includes('-auth-token='))
-          if (!authCookie) return null
-
-          const cookieValue = authCookie.split('=').slice(1).join('=')
-          const sessionData = JSON.parse(decodeURIComponent(cookieValue))
-
-          if (sessionData?.access_token && sessionData?.refresh_token) {
-            return await safeAuth(
-              supabase.auth.setSession({
-                access_token: sessionData.access_token,
-                refresh_token: sessionData.refresh_token,
-              }),
-              (data) => data.data.session?.user,
-            )
-          }
-        } catch {}
-        return null
-      }
-
-      try {
-        // Try all methods in order until one returns a user
-        const currentUser =
-          (await safeAuth(supabase.auth.getSession(), (data) => data.data.session?.user)) ||
-          (await tryCookieAuth()) ||
-          (await safeAuth(supabase.auth.getUser(), (data) => data.data.user)) ||
-          (await safeAuth(supabase.auth.refreshSession(), (data) => data.data.session?.user))
-
-        await finalizeLoad(
-          currentUser ? { id: currentUser.id, email: currentUser.email } : null,
-          targetUserId,
-        )
-      } catch {
-        await finalizeLoad(null, targetUserId)
-      }
-    }
-
-    initUser()
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      // Auth state change should trigger re-load with current targetUserId
-      const currentUser = session?.user ? { id: session.user.id, email: session.user.email } : null
-      await finalizeLoad(currentUser, targetUserId)
     })
 
     return () => {
       active = false
       subscription.unsubscribe()
-      clearLoadingTimer()
     }
-  }, [targetUserId])
+  }, [targetUserId, initialTargetId, needsProfileSync, initialUser, supabase, router])
 
   const handleCopyPraiseLink = async () => {
     if (!user?.id) return
@@ -359,7 +333,6 @@ function DashboardContent() {
     const newStatus = !user.is_public
     setUser((prev) => (prev ? { ...prev, is_public: newStatus } : null))
 
-    const supabase = createClient()
     const { error } = await supabase
       .from('users')
       .update({ is_public: newStatus })
@@ -435,6 +408,10 @@ function DashboardContent() {
     )
   }
 
+  if (!user) {
+    return null
+  }
+
   // ... (render logic) ...
 
   return (
@@ -456,9 +433,8 @@ function DashboardContent() {
               size="sm"
               className="h-6 px-0 text-sm text-gray-500 hover:bg-transparent"
               onClick={async () => {
-                const supabase = createClient()
                 await supabase.auth.signOut()
-                router.push('/')
+                router.replace('/')
               }}
             >
               로그아웃

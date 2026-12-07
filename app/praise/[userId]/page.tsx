@@ -16,6 +16,7 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
   const [customKeyword, setCustomKeyword] = useState('')
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(true)
+  const [isLoggingIn, setIsLoggingIn] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [alertMessage, setAlertMessage] = useState<string | null>(null)
 
@@ -26,14 +27,20 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
   // ... (existing state)
 
   useEffect(() => {
+    let active = true
+
     const checkUser = async () => {
+      let skipLoadingReset = false
+
       try {
         // 1. Fetch Target User (Receiver) Info
-        const { data: targetUser, error: targetError } = await supabase
+        const { data: targetUser } = await supabase
           .from('users')
           .select('nickname')
           .eq('id', userId)
           .single()
+
+        if (!active) return
 
         if (targetUser) {
           setTargetName(targetUser.nickname)
@@ -45,9 +52,14 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
           error,
         } = await supabase.auth.getUser()
 
+        if (!active) return
+
         if (error) {
           // 1. Ignore abort errors (network interrupt)
-          if (error.message.includes('signal is aborted')) return
+          if (error.message.includes('signal is aborted')) {
+            skipLoadingReset = true
+            return
+          }
 
           // 2. "Auth session missing!" just means not logged in -> Treat as Guest (Step 0)
           if (error.message.includes('Auth session missing')) {
@@ -60,6 +72,7 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
 
         if (user) {
           if (user.id === userId) {
+            skipLoadingReset = true
             router.replace('/dashboard')
             return
           }
@@ -67,24 +80,48 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
         } else {
           setStep(0)
         }
-      } catch (e: any) {
-        // Ignore abort errors
-        if (e.message?.includes('signal is aborted')) return
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : ''
+        if (message.includes('signal is aborted')) {
+          skipLoadingReset = true
+          return
+        }
         console.error('Auth check exception:', e)
       } finally {
-        setLoading(false)
+        if (active && !skipLoadingReset) {
+          setLoading(false)
+        }
       }
     }
     checkUser()
+
+    return () => {
+      active = false
+    }
   }, [userId, router, supabase])
 
   const handleLogin = async () => {
-    await supabase.auth.signInWithOAuth({
-      provider: 'kakao',
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=/praise/${userId}`,
-      },
-    })
+    if (isLoggingIn) return
+
+    setIsLoggingIn(true)
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'kakao',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback?next=/praise/${userId}`,
+        },
+      })
+
+      if (error) {
+        alert('Login Error: ' + error.message)
+        setIsLoggingIn(false)
+      } else if (!data?.url) {
+        setIsLoggingIn(false)
+      }
+    } catch (error) {
+      console.error('Login unexpected error:', error)
+      setIsLoggingIn(false)
+    }
   }
 
   const handleSubmit = async () => {
@@ -184,8 +221,9 @@ export default function PraisePage({ params }: { params: Promise<{ userId: strin
             <Button
               className="h-14 w-full border-black bg-[#FEE500] text-lg text-black hover:bg-[#FDD835]"
               onClick={handleLogin}
+              disabled={isLoggingIn}
             >
-              카카오로 3초 만에 로그인
+              {isLoggingIn ? '카카오 로그인 이동 중...' : '카카오로 3초 만에 로그인'}
             </Button>
             <div className="relative">
               <div className="absolute inset-0 flex items-center">
