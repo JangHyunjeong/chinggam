@@ -11,7 +11,7 @@ export function createClient() {
         detectSessionInUrl: false,
       },
       cookieOptions: {
-        secure: process.env.NODE_ENV === 'production',
+        secure: typeof window !== 'undefined' && window.location.protocol === 'https:',
       },
     },
   )
